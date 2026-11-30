@@ -57,7 +57,7 @@ pub fn target_file(cwd: &Path, global: bool) -> Result<PathBuf> {
         private_dir(f.parent().unwrap())?;
         return Ok(f);
     }
-    let f = config::ensure_project_dir(&common::scope::project_root(cwd))?;
+    let f = config::ensure_project_dir(&herdr_kit::scope::project_root(cwd))?;
     private_dir(&config::home())?;
     private_dir(f.parent().unwrap())?;
     Ok(f)
@@ -399,7 +399,7 @@ pub fn save(cwd: &Path, draft: &Draft, previous: Option<&str>) -> Result<Saved> 
     let label = if draft.global {
         "global".to_string()
     } else {
-        tilde(&common::scope::project_root(cwd))
+        tilde(&herdr_kit::scope::project_root(cwd))
     };
     let mut doc = load_doc(&file)?;
     let mut notes = Vec::new();

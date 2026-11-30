@@ -32,7 +32,7 @@ Clients are your own: `psql`, `clickhouse-client`, `kubectl` for tunnels. On Lin
 Secret Service (GNOME Keyring, KWallet, KeePassXC). For the herdr panel, see [herdr](#herdr).
 
 macOS and Linux (Intel and ARM). `furet update` updates it later. From source:
-`cargo install --locked --git https://github.com/gaspb/furet furet`.
+`cargo install --locked furet`.
 
 ## Commands
 

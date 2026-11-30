@@ -1,6 +1,6 @@
 //! The herdr panel, carried by the binary so it always matches the engine it talks to.
 
-use common::herdr::Mod;
+use herdr_kit::herdr::Mod;
 
 macro_rules! files {
     ($($path:literal),* $(,)?) => { &[$(($path, include_str!(concat!("../panel/", $path)))),*] };
