@@ -5,7 +5,7 @@
 A database explorer for the repo you're in, for Postgres and ClickHouse: in [herdr](https://herdr.dev), in its own
 window, or in the terminal, and just as usable by your coding agents.
 
-- **Light.** One 14 MB binary, no runtime. The engine behind the explorers uses about 8 MB of memory and stops when
+- **Light.** One binary under 10 MB, no runtime. The engine behind the explorers uses about 8 MB of memory and stops when
   it's idle.
 - **In herdr or on its own.** A Databases panel in herdr, [furet-app](crates/app) as a native window (GPUI), or the
   terminal: `furet stg` opens `psql` on staging, `furet query` prints a table, CSV or JSON.
