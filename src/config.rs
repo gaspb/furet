@@ -1,7 +1,7 @@
 //! Connection files: one per project (outside the repo), the projects it includes, and a global one.
 
 use anyhow::{Context, Result};
-use common::scope;
+use herdr_kit::scope;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;

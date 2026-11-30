@@ -37,7 +37,7 @@ pub fn now() -> u64 {
 fn dir(root: &Path) -> PathBuf {
     super::server::dir()
         .join("history")
-        .join(common::scope::encode(root))
+        .join(herdr_kit::scope::encode(root))
 }
 
 fn file(root: &Path, conn: &str) -> PathBuf {
@@ -98,7 +98,7 @@ pub struct Saved {
 }
 
 fn queries_dir(cwd: &Path) -> PathBuf {
-    common::scope::worktree_root(cwd).join(QUERIES)
+    herdr_kit::scope::worktree_root(cwd).join(QUERIES)
 }
 
 fn valid(name: &str) -> Result<()> {

@@ -1,16 +1,10 @@
 //! The HTTP side of `furet serve`: 127.0.0.1 only, a random token on every request, one server per user.
 
 use super::{Engine, Fail, ModeReq, OpenReq, QueryReq, fail};
-use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpStream;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::process::CommandExt;
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -19,224 +13,37 @@ use tiny_http::{Header, Method, Request, Response, Server};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const BODY_MAX: u64 = 4 * 1024 * 1024;
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct Info {
-    pub url: String,
-    pub port: u16,
-    pub token: String,
-    pub pid: u32,
-    pub version: String,
-    /// Which binary is serving: a reinstall (same version, new build) restarts it.
-    #[serde(default)]
-    pub build: String,
+pub use herdr_kit::engine::{Info, random_hex};
+
+fn lifecycle() -> herdr_kit::engine::Engine {
+    herdr_kit::engine::Engine::new("furet", VERSION)
 }
 
-/// This binary's identity: its modification time and size.
-fn build_id() -> String {
-    std::env::current_exe()
-        .and_then(std::fs::metadata)
-        .map(|m| {
-            let t = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs());
-            format!("{t}-{}", m.len())
-        })
-        .unwrap_or_default()
-}
-
+/// furet's state folder: the engine's files, tunnels, history.
 pub(crate) fn dir() -> PathBuf {
     std::env::var_os("FURET_STATE")
         .map(PathBuf::from)
-        .unwrap_or_else(|| common::scope::state_home().join("furet"))
-}
-
-fn info_file() -> PathBuf {
-    dir().join("serve.json")
-}
-
-pub fn random_hex(bytes: usize) -> String {
-    let mut buf = vec![0u8; bytes];
-    fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut buf))
-        .expect("/dev/urandom is readable");
-    buf.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn private_dir() -> Result<PathBuf> {
-    let d = dir();
-    fs::create_dir_all(&d).with_context(|| format!("cannot create {}", d.display()))?;
-    fs::set_permissions(&d, fs::Permissions::from_mode(0o700))?;
-    Ok(d)
-}
-
-fn write_info(info: &Info) -> Result<()> {
-    let path = info_file();
-    let tmp = path.with_extension("tmp");
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    f.write_all(serde_json::to_string(info)?.as_bytes())?;
-    fs::rename(tmp, path)?;
-    Ok(())
-}
-
-fn read_info() -> Option<Info> {
-    serde_json::from_str(&fs::read_to_string(info_file()).ok()?).ok()
-}
-
-/// A tiny HTTP client for talking to a running server.
-fn call(info: &Info, method: &str, path: &str) -> Option<(u16, String)> {
-    let addr = format!("127.0.0.1:{}", info.port).parse().ok()?;
-    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        info.port, info.token
-    );
-    s.write_all(req.as_bytes()).ok()?;
-    let mut resp = String::new();
-    s.read_to_string(&mut resp).ok()?;
-    let status = resp.split_whitespace().nth(1)?.parse().ok()?;
-    let body = resp
-        .split_once("\r\n\r\n")
-        .map(|(_, b)| b.to_string())
-        .unwrap_or_default();
-    Some((status, body))
-}
-
-/// The running server's version and build, if it answers.
-fn running(info: &Info) -> Option<(String, String)> {
-    let (status, body) = call(info, "GET", "/health")?;
-    if status != 200 {
-        return None;
-    }
-    let v: Value = serde_json::from_str(&body).ok()?;
-    Some((
-        v["version"].as_str()?.to_string(),
-        v["build"].as_str().unwrap_or_default().to_string(),
-    ))
-}
-
-fn current(info: &Info) -> bool {
-    running(info).is_some_and(|(v, b)| v == VERSION && b == build_id())
+        .unwrap_or_else(|| herdr_kit::scope::state_home().join("furet"))
 }
 
 /// Stops the running engine and waits until it has let go of its lock (closing its sessions and
 /// tunnels), so another can start right after.
 pub fn stop() -> bool {
-    let asked = read_info().is_some_and(|info| {
-        call(&info, "POST", "/shutdown").is_some_and(|(status, _)| status == 200)
-    });
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while asked && engine_running() && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    asked
-}
-
-/// Whether a furet engine holds the lock: only your processes can open it (0700 folder), so a
-/// `serve.json` without a holder is stale, whatever answers on its port.
-fn engine_running() -> bool {
-    let Ok(lock) = fs::OpenOptions::new()
-        .write(true)
-        .open(dir().join("serve.lock"))
-    else {
-        return false;
-    };
-    let free = unsafe {
-        libc::flock(
-            std::os::fd::AsRawFd::as_raw_fd(&lock),
-            libc::LOCK_EX | libc::LOCK_NB,
-        )
-    } == 0;
-    if free {
-        unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_UN) };
-    }
-    !free
+    lifecycle().stop()
 }
 
 /// The running server's address and token, starting one in the background if needed.
 pub fn ensure() -> Result<Info> {
-    if !engine_running() {
-        let _ = fs::remove_file(info_file());
-    }
-    if let Some(info) = read_info() {
-        match running(&info) {
-            Some(_) if current(&info) => return Ok(info),
-            Some(_) => {
-                call(&info, "POST", "/shutdown");
-                wait_for(|| running(&info).is_none(), "the old server to stop")?;
-            }
-            None => {}
-        }
-    }
-    let d = private_dir()?;
-    let log = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(d.join("serve.log"))?;
-    let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.arg("serve")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(log);
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
-    cmd.spawn().context("cannot start furet serve")?;
-    let mut found = None;
-    wait_for(
-        || {
-            found = read_info().filter(|i| engine_running() && current(i));
-            found.is_some()
-        },
-        "furet serve to start",
-    )?;
-    Ok(found.unwrap())
-}
-
-fn wait_for(mut done: impl FnMut() -> bool, what: &str) -> Result<()> {
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(10) {
-        if done() {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    bail!(
-        "timed out waiting for {what} (see {})",
-        dir().join("serve.log").display()
-    )
+    lifecycle().ensure()
 }
 
 /// Runs the server in the foreground until it's idle for `idle` with no session open, or told to stop.
 pub fn serve(idle: Duration) -> Result<()> {
-    let d = private_dir()?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(d.join("serve.lock"))?;
-    if unsafe {
-        libc::flock(
-            std::os::fd::AsRawFd::as_raw_fd(&lock),
-            libc::LOCK_EX | libc::LOCK_NB,
-        )
-    } != 0
-    {
+    let lifecycle = lifecycle();
+    let Some(_lock) = lifecycle.lock()? else {
         eprintln!("furet serve is already running");
         return Ok(());
-    }
+    };
     let _ = crate::panel::PANEL.refresh();
     crate::update::watch();
     let server =
@@ -246,16 +53,8 @@ pub fn serve(idle: Duration) -> Result<()> {
         .to_ip()
         .context("not an IP listener")?
         .port();
-    let info = Info {
-        url: format!("http://127.0.0.1:{port}"),
-        port,
-        token: random_hex(32),
-        pid: std::process::id(),
-        version: VERSION.into(),
-        build: build_id(),
-    };
-    write_info(&info)?;
-    crate::tunnel::remove_on_signal(&info_file());
+    let info = lifecycle.publish(port)?;
+    crate::tunnel::remove_on_signal(&dir().join("serve.json"));
     eprintln!(
         "furet serve {VERSION} listening on {} (pid {})",
         info.url, info.pid
@@ -301,9 +100,7 @@ pub fn serve(idle: Duration) -> Result<()> {
     // Request threads may still hold sessions: stop the tunnels by process group as well.
     engine.close_all();
     crate::tunnel::stop_all();
-    if read_info().is_some_and(|i| i.pid == std::process::id()) {
-        let _ = fs::remove_file(info_file());
-    }
+    lifecycle.retire(&info);
     eprintln!("furet serve stopped");
     Ok(())
 }
@@ -315,20 +112,9 @@ fn header<'a>(req: &'a Request, name: &'static str) -> Option<&'a str> {
         .map(|h| h.value.as_str())
 }
 
-fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
 /// Answers one request; true when it asked the server to stop.
 fn respond(engine: &Engine, info: &Info, mut req: Request) -> bool {
-    let hosts = [
-        format!("127.0.0.1:{}", info.port),
-        format!("localhost:{}", info.port),
-    ];
-    let host_ok = header(&req, "Host").is_some_and(|h| hosts.iter().any(|x| x == h));
-    let token_ok = header(&req, "Authorization")
-        .and_then(|h| h.strip_prefix("Bearer "))
-        .is_some_and(|t| same(t.as_bytes(), info.token.as_bytes()));
+    let allowed = info.allows(header(&req, "Host"), header(&req, "Authorization"));
     let (url, method) = (req.url().to_string(), req.method().clone());
     let (path, query) = url.split_once('?').unwrap_or((&url, ""));
     let params: std::collections::HashMap<String, String> =
@@ -338,14 +124,14 @@ fn respond(engine: &Engine, info: &Info, mut req: Request) -> bool {
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     let mut body = String::new();
     // Nothing of a request is read before it's authorised.
-    let read = if host_ok && token_ok {
+    let read = if allowed {
         req.as_reader().take(BODY_MAX).read_to_string(&mut body)
     } else {
         Ok(0)
     };
 
     let mut shutdown = false;
-    let result: Result<Value, Fail> = if !host_ok || !token_ok {
+    let result: Result<Value, Fail> = if !allowed {
         fail(401, "unauthorized")
     } else if read.is_err() {
         fail(400, "unreadable body")

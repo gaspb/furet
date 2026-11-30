@@ -17,5 +17,10 @@ install-path = "~/.local/bin"
 hosting = "github"
 # Installs `furet-update` next to furet: `furet update` runs it
 install-updater = true
-# The release workflow also fills a release made on GitHub (see its "Create GitHub Release" step)
+# Also publish the crate to crates.io (see .github/workflows/publish-crates.yml)
+publish-jobs = ["./publish-crates"]
+# crates.io trusted publishing needs an OIDC token
+github-custom-job-permissions = { "publish-crates" = { id-token = "write" } }
+# release.yml is hand-patched: dist 0.34 renders local publish jobs as "$/..." instead of "./...",
+# and the release workflow also fills a release made on GitHub (see its "Create GitHub Release" step)
 allow-dirty = ["ci"]

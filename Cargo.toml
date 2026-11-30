@@ -4,6 +4,7 @@ version = "0.3.0"
 description = "Postgres and ClickHouse per repo: tunnels, read-only remotes, rows you can follow, for you and your agents"
 keywords = ["postgres", "clickhouse", "cli", "tui", "database"]
 categories = ["command-line-utilities"]
+exclude = ["docs/", ".github/"]
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -12,7 +13,7 @@ repository.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
-common.workspace = true
+herdr-kit = { version = "0.1", features = ["check"] }
 libc = "0.2"
 postgres = "0.19"
 ratatui.workspace = true
@@ -31,7 +32,7 @@ webpki-roots = "1"
 resolver = "3"
 members = [".", "crates/*"]
 # The native app pulls in GPUI: build it on purpose (cargo build -p furet-app).
-default-members = [".", "crates/common"]
+default-members = ["."]
 
 [workspace.package]
 edition = "2024"
@@ -44,7 +45,6 @@ clap = { version = "4.6", features = ["derive"] }
 ratatui = "0.30"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-common = { path = "crates/common" }
 
 # The profile that 'dist' will build with
 [profile.dist]

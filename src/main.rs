@@ -346,7 +346,7 @@ fn command(cmd: Cmd, cwd: &Path) -> Result<i32> {
             Ok(0)
         }
         Cmd::Serve { ensure: true, .. } => {
-            println!("{}", serde_json::to_string(&engine::server::ensure()?)?);
+            println!("{}", engine::server::ensure()?.to_json());
             Ok(0)
         }
         Cmd::Serve { idle_minutes, .. } => {
@@ -356,14 +356,14 @@ fn command(cmd: Cmd, cwd: &Path) -> Result<i32> {
         Cmd::Setup {
             target: Integration::Herdr,
         } => {
-            common::herdr::setup(&common::herdr::Program {
+            herdr_kit::herdr::setup(&herdr_kit::herdr::Program {
                 id: "furet",
                 name: "Databases",
                 icon_svg: ICON,
                 tile: "#336791",
                 matches: &["furet"],
             })?;
-            use common::herdr::Installed;
+            use herdr_kit::herdr::Installed;
             match panel::PANEL.install()? {
                 Installed::Written => {
                     println!("installed the Databases panel (herdr loads it live)")
@@ -733,8 +733,8 @@ fn add(
 }
 
 fn include(cwd: &Path, path: &Path) -> Result<i32> {
-    let other = common::scope::project_root(&cwd.join(path));
-    let own = common::scope::project_root(cwd);
+    let other = herdr_kit::scope::project_root(&cwd.join(path));
+    let own = herdr_kit::scope::project_root(cwd);
     if other == own {
         bail!("that is this repo");
     }
@@ -767,7 +767,7 @@ fn copy(cwd: &Path, name: &str, from: &Path, rename: Option<&str>) -> Result<i32
     // A keychain password is copied into this repo's own entry: references never cross repos.
     if let Some(config::Value::Keychain { keychain }) = &e.conn.password {
         let secret = store::keychain_get(keychain)?;
-        let account = store::account(&tilde(&common::scope::project_root(cwd)), new);
+        let account = store::account(&tilde(&herdr_kit::scope::project_root(cwd)), new);
         store::keychain_set(&account, &secret)?;
         let mut it = toml_edit::InlineTable::new();
         it.insert("keychain", account.as_str().into());

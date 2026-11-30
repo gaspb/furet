@@ -29,7 +29,7 @@ pub fn read_value(v: &Value, base: &Path) -> Result<String> {
         Value::Env { env } => std::env::var(env).with_context(|| format!("${env} is not set")),
         Value::Keychain { keychain } => crate::store::keychain_get(keychain),
         Value::Dotenv { dotenv, key } => {
-            let path = common::scope::expand(dotenv, base);
+            let path = herdr_kit::scope::expand(dotenv, base);
             let text = fs::read_to_string(&path)
                 .with_context(|| format!("cannot read {}", path.display()))?;
             dotenv_get(&text, key)
@@ -132,7 +132,7 @@ pub fn resolve(entry: &Entry, layer: &Layer) -> Result<Resolved> {
                 .base
                 .canonicalize()
                 .unwrap_or_else(|_| layer.base.clone());
-            let path = common::scope::expand(dotenv, &layer.base);
+            let path = herdr_kit::scope::expand(dotenv, &layer.base);
             let path = path.canonicalize().unwrap_or(path);
             if !path.starts_with(&base) {
                 bail!(
