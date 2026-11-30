@@ -21,7 +21,9 @@ fn lifecycle() -> herdr_kit::engine::Engine {
 
 /// furet's state folder: the engine's files, tunnels, history.
 pub(crate) fn dir() -> PathBuf {
-    lifecycle().state_dir().to_path_buf()
+    std::env::var_os("FURET_STATE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| herdr_kit::scope::state_home().join("furet"))
 }
 
 /// Stops the running engine and waits until it has let go of its lock (closing its sessions and

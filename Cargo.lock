@@ -3449,6 +3449,8 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 [[package]]
 name = "herdr-kit"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "539ac3a35c9f0e2b436bc954aa947773d89e67103b55823d1c3edb133ba8b9c6"
 dependencies = [
  "anyhow",
  "libc",
