@@ -20,15 +20,11 @@ window, or in the terminal, and just as usable by your coding agents.
   inspector to the rows pointing back.
 - **Agents included.** `furet query` gives agents the same connections and rules, and the history shows who ran what.
 
-## Quick start
+## Quick start with herdr-app
 
 ```sh
 curl -LsSf https://github.com/gaspb/furet/releases/latest/download/furet-installer.sh | sh
 furet setup herdr         # if you use herdr: the Databases panel (optional)
-cd ~/src/my-api
-furet add stg 'postgres://app:secret@localhost:15432/app' --stage stg \
-  --tunnel 'kubectl -n stg port-forward svc/postgres 15432:5432'
-furet stg                 # tunnel up, psql read-only; the tunnel stops when you quit
 ```
 
 The password goes to the OS keychain, not the file. Databases running in Docker show up on their own.
