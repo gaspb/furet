@@ -125,12 +125,15 @@ Running Postgres and ClickHouse containers show up under `docker` in `furet ls`,
 nothing to configure.
 
 - Any image: a container that exposes 5432 or sets `PGDATA` is Postgres, one that exposes 8123 is ClickHouse.
+  Poolers (pgbouncer, pgcat, Odyssey, Pgpool, Supavisor, PgDog) aren't listed: the server behind them is.
 - User, password and database come from the container's environment (`POSTGRES_USER`/`POSTGRES_PASSWORD`/`POSTGRES_DB`,
   `CLICKHOUSE_*`) each time; nothing is written.
 - The address is the published port (`localhost:5433`; for ClickHouse 9000's, and 8123's as `http_port`), else the
   container's IP (Linux only). A container whose port isn't published is listed with a note.
 - This repo's compose services (worktrees included) come first, by service name (`furet run db -- psql`); other
   containers go by their container name, as does one whose name a configured connection already uses.
+- A Postgres server's other databases are listed too, as `<name>.<database>` (`db.analytics`), asked with `psql`
+  inside the container; `postgres` and templates are left out.
 - **Save…** in the panel keeps one as a configured connection, its password read by furet into the keychain.
 - `docker` is looked for on the PATH, then where Docker Desktop, Homebrew, OrbStack, Rancher Desktop and Colima
   install it (apps started from the Dock get a minimal PATH); `FURET_DOCKER_BIN` points at another one. When Docker

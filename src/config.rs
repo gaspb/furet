@@ -329,8 +329,13 @@ impl Scope {
         }
     }
 
-    /// Adds the databases running in Docker, under names nothing configured uses.
-    pub fn with_detected(mut self) -> Scope {
+    /// Adds the databases running in Docker, under names nothing configured uses: each container,
+    /// and each other database of a Postgres one as `<container>.<database>`.
+    pub fn with_detected(self) -> Scope {
+        self.detect(true)
+    }
+
+    fn detect(mut self, databases: bool) -> Scope {
         let worktree = self
             .layers
             .last()
@@ -341,7 +346,7 @@ impl Scope {
             .into_iter()
             .filter(|r| r.parent().is_some() && home.as_deref().is_none_or(|h| !h.starts_with(r)))
             .collect();
-        let detection = crate::detect::running(&roots);
+        let detection = crate::detect::running(&roots, databases);
         self.docker = detection.problem;
         if detection.found.is_empty() {
             return self;
@@ -364,22 +369,53 @@ impl Scope {
                 continue;
             }
             self.entries.push(Entry {
-                name,
+                name: name.clone(),
                 layer: idx,
                 conn: f.conn.clone(),
             });
+            for db in &f.databases {
+                let name = format!("{name}.{db}");
+                if !self.entries.iter().any(|e| e.name == name) {
+                    self.entries.push(Entry {
+                        name,
+                        layer: idx,
+                        conn: Conn {
+                            database: Some(Value::Plain(db.clone())),
+                            ..f.conn.clone()
+                        },
+                    });
+                }
+            }
         }
         self
     }
 
-    /// The scope to find `name` in: Docker is only asked when nothing configured has that name.
+    /// The scope to find `name` in: Docker is only asked when nothing configured has that name,
+    /// and a container's other database is taken from the name rather than asked for again.
     pub fn load_for(cwd: &Path, name: &str) -> Result<Scope> {
         let s = Scope::load(cwd)?;
-        Ok(if s.entries.iter().any(|e| e.name == name) {
-            s
-        } else {
-            s.with_detected()
-        })
+        if s.entries.iter().any(|e| e.name == name) {
+            return Ok(s);
+        }
+        let mut s = s.detect(false);
+        if !s.entries.iter().any(|e| e.name == name)
+            && let Some((base, db)) = s.entries.iter().find_map(|e| {
+                let detected_pg =
+                    s.layer(e).origin == Origin::Detected && e.conn.kind == Some(Kind::Postgres);
+                let db = name.strip_prefix(e.name.as_str())?.strip_prefix('.')?;
+                (detected_pg && !db.is_empty()).then(|| (e.clone(), db.to_string()))
+            })
+        {
+            s.entries.push(Entry {
+                name: name.into(),
+                conn: Conn {
+                    database: Some(Value::Plain(db)),
+                    ..base.conn
+                },
+                ..base
+            });
+        }
+        Ok(s)
     }
 
     pub fn get(&self, name: &str) -> Result<&Entry> {

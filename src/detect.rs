@@ -14,6 +14,8 @@ pub struct Found {
     pub conn: Conn,
     /// Started by this repo's compose file (or one of its worktrees').
     pub here: bool,
+    /// The server's other databases (Postgres only, when asked for).
+    pub databases: Vec<String>,
 }
 
 /// What Docker had, and why it couldn't be asked when it couldn't.
@@ -56,6 +58,10 @@ fn docker_bin() -> Option<PathBuf> {
 /// `docker …` with a deadline, so a stuck daemon can't stall the panel. Output is read while it
 /// runs: `docker inspect` of a few containers is more than a pipe holds, and docker would block.
 fn docker(bin: &Path, args: &[&str]) -> Result<String, String> {
+    docker_within(bin, args, TIMEOUT)
+}
+
+fn docker_within(bin: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
     let mut cmd = Command::new(bin);
     // Credential helpers and contexts (Docker Desktop, OrbStack…) live next to the CLI.
     if let (Some(dir), Some(path)) = (bin.parent(), std::env::var_os("PATH")) {
@@ -98,12 +104,12 @@ fn docker(bin: &Path, args: &[&str]) -> Result<String, String> {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Err(e) => return Err(e.to_string()),
-            Ok(None) if start.elapsed() > TIMEOUT => {
+            Ok(None) if start.elapsed() > timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!(
                     "Docker didn't answer within {} s",
-                    TIMEOUT.as_secs()
+                    timeout.as_secs()
                 ));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
@@ -142,7 +148,8 @@ pub fn enabled() -> bool {
 }
 
 /// The running Postgres and ClickHouse containers; `roots` are the folders that count as this repo.
-pub fn running(roots: &[&Path]) -> Detection {
+/// With `databases`, each Postgres server is also asked what other databases it holds.
+pub fn running(roots: &[&Path], databases: bool) -> Detection {
     if !enabled() {
         return Detection::default();
     }
@@ -183,11 +190,66 @@ pub fn running(roots: &[&Path]) -> Detection {
         }
     };
     let mut found: Vec<Found> = list.iter().filter_map(|c| self::found(c, roots)).collect();
+    if databases {
+        std::thread::scope(|s| {
+            for f in found
+                .iter_mut()
+                .filter(|f| f.conn.kind == Some(Kind::Postgres))
+            {
+                let bin = &bin;
+                s.spawn(move || f.databases = others(bin, f));
+            }
+        });
+    }
     found.sort_by(|a, b| b.here.cmp(&a.here).then(a.name.cmp(&b.name)));
     Detection {
         found,
         problem: None,
     }
+}
+
+/// The databases of a Postgres container besides the one it was found with, asked with psql inside
+/// it (its socket works whether or not the port is published). `postgres`, the maintenance
+/// database, is left out; so is everything when the image has no psql or it doesn't answer.
+fn others(bin: &Path, f: &Found) -> Vec<String> {
+    let plain = |v: &Option<Value>| match v {
+        Some(Value::Plain(s)) => s.clone(),
+        _ => String::new(),
+    };
+    let (user, db) = (plain(&f.conn.user), plain(&f.conn.database));
+    let pw = f
+        .conn
+        .password
+        .as_ref()
+        .map(|_| format!("PGPASSWORD={}", plain(&f.conn.password)));
+    let mut args = vec!["exec"];
+    if let Some(pw) = &pw {
+        args.extend(["-e", pw]);
+    }
+    args.extend([
+        "-e",
+        "PGCONNECT_TIMEOUT=3",
+        &f.container,
+        "psql",
+        "-X",
+        "-A",
+        "-t",
+        "-U",
+        &user,
+        "-d",
+        &db,
+        "-c",
+        "select datname from pg_database where datallowconn and not datistemplate order by 1",
+    ]);
+    docker_within(bin, &args, Duration::from_secs(5))
+        .map(|out| {
+            out.lines()
+                .map(str::trim)
+                .filter(|d| !d.is_empty() && *d != db && *d != "postgres")
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The password of a container found earlier, for saving it: only if it still listens where the
@@ -229,17 +291,19 @@ pub fn password(
 /// Postgres or ClickHouse, from what only a server has: the port its image exposes (5432; 8123
 /// for ClickHouse) or Postgres' `PGDATA`. Apps that connect to one carry `POSTGRES_*`/`CLICKHOUSE_*`
 /// too, and some images are named after one (postgrest), so neither counts; a name only does when
-/// the image exposes no ports at all.
+/// the image exposes no ports at all. Poolers listen on 5432 too but only front a server that is
+/// found on its own, under users of their own configuration, so they aren't databases.
 fn kind_of(c: &Json, env: &[(&str, &str)]) -> Option<Kind> {
     let image = c["Config"]["Image"].as_str().unwrap_or("").to_lowercase();
+    let has_data = env.iter().any(|(k, _)| *k == "PGDATA");
+    if !has_data && POOLERS.iter().any(|p| image.contains(p)) {
+        return None;
+    }
     let ports = c["Config"]["ExposedPorts"].as_object();
     let exposes = |p: &str| ports.is_some_and(|m| m.contains_key(p));
     let none_exposed = ports.is_none_or(|m| m.is_empty());
     let named = |names: &[&str]| none_exposed && names.iter().any(|n| image.contains(n));
-    if exposes("5432/tcp")
-        || env.iter().any(|(k, _)| *k == "PGDATA")
-        || named(&["postgres", "postgis", "timescale"])
-    {
+    if exposes("5432/tcp") || has_data || named(&["postgres", "postgis", "timescale"]) {
         Some(Kind::Postgres)
     } else if exposes("8123/tcp") || named(&["clickhouse"]) {
         Some(Kind::Clickhouse)
@@ -247,6 +311,15 @@ fn kind_of(c: &Json, env: &[(&str, &str)]) -> Option<Kind> {
         None
     }
 }
+
+const POOLERS: &[&str] = &[
+    "pgbouncer",
+    "pgcat",
+    "odyssey",
+    "pgpool",
+    "supavisor",
+    "pgdog",
+];
 
 fn found(c: &Json, roots: &[&Path]) -> Option<Found> {
     let image = c["Config"]["Image"].as_str()?;
@@ -321,6 +394,7 @@ fn found(c: &Json, roots: &[&Path]) -> Option<Found> {
         name,
         container: container.clone(),
         here,
+        databases: Vec::new(),
         conn: Conn {
             kind: Some(kind),
             host: Some(Value::Plain(host)),
@@ -487,6 +561,21 @@ mod tests {
         assert_eq!(
             found(&test_pg, &[Path::new(repo)]).unwrap().name,
             "meteroid-test-pg"
+        );
+        let mut pgbouncer = container(
+            "edoburu/pgbouncer:v1.23.1-p2",
+            &[
+                "DB_HOST=meteroid-db",
+                "DB_USER=meteroid",
+                "DB_PASSWORD=secret",
+            ],
+            json!({}),
+            compose("meteroid-ent2", "pgbouncer", repo),
+        );
+        pgbouncer["Config"]["ExposedPorts"] = json!({ "5432/tcp": {} });
+        assert!(
+            found(&pgbouncer, &[Path::new(repo)]).is_none(),
+            "a pooler fronts the database, it isn't one"
         );
         let redpanda = container(
             "docker.redpanda.com/redpandadata/console:v2.3.1",
